@@ -27,7 +27,7 @@ The workflow was tested in R 4.6.0 with lme4 2.0-6, lmerTest 3.2-1, glmmTMB 1.1.
 | File | Contents |
 | --- | --- |
 | `paired_corrected.csv` | The 147 corrected breeding attempts used for the paired analyses, with wing lengths, reproductive traits, elevation, year, and parent identities. |
-| `population_corrected.csv` | Breeding-season capture records used for population analyses and scaled mass index calibration. The Rmd selects one record per adult for the population models. |
+| `population_corrected.csv` | Breeding season capture records used for population analyses and scaled mass index calibration. The Rmd selects one record per adult for the population models. |
 | `inferred_partner_roles.csv` | The four adult IDs used to exclude inferred partner roles in the Table S10 sensitivity analysis. |
 | `study_map_points.csv` | Year, species, and coordinates for 124 breeding attempts with resolved locations. |
 | `study_map_relief.png` | The cached Esri World Shaded Relief tile mosaic used for Figure 1A. |
