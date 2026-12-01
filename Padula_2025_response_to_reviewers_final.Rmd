@@ -1,16 +1,40 @@
 ---
-title: "Padula_2025_response_to_reviewers_analysis"
+title: "Body size and pairing in mountain and black-capped chickadees"
 author: "Sara Padula"
-output: html_document
+output:
+  html_document:
+    mathjax: null
 ---
 
 ```{r setup, include=FALSE}
 knitr::opts_chunk$set(echo = TRUE)
 ```
 
-## Load Libraries
+This file runs the analyses for the November 11 manuscript and supplement. Keep the
+Rmd, CSVs, and PNG inputs in the same folder. In RStudio, open the Rmd, choose
+**Session > Set Working Directory > To Source File Location**, then click **Knit**.
+From an R console in that folder, run
+`rmarkdown::render("Padula_2025_response_to_reviewers_final.Rmd")`.
+
+Install the R packages once if they are missing. RStudio supplies Pandoc for the
+HTML report. The analysis runs offline after setup and writes tables, diagnostics,
+figures, and package versions to `reviewer_response_results/`.
+
+```{r install, eval=FALSE}
+install.packages(c("rmarkdown", "dplyr", "tidyr", "ggplot2", "patchwork", "cowplot",
+  "lme4", "lmerTest", "glmmTMB", "DHARMa", "sandwich", "png", "scales"))
+```
+
+## Load libraries and data
 
 ```{r libraries}
+packages <- c("dplyr", "tidyr", "ggplot2", "patchwork", "cowplot", "lme4", "lmerTest",
+  "glmmTMB", "DHARMa", "sandwich", "png", "scales")
+missing_packages <- packages[!vapply(packages, requireNamespace, logical(1), quietly = TRUE)]
+if (length(missing_packages)) {
+  stop("Install these R packages before knitting: ", paste(missing_packages, collapse = ", "),
+    call. = FALSE)
+}
 library(dplyr)
 library(tidyr)
 library(ggplot2)
@@ -22,17 +46,19 @@ library(DHARMa)
 library(sandwich)
 ```
 
-## Load data
-
 ```{r data}
-# Use the corrected CSVs from the manuscript analyses. Keep the original row order.
-paired_path <- "paired_corrected.csv"  # path to dataset
-population_path <- "population_corrected.csv"  # path to dataset
-sex_audit_path <- "sex_assignment_audit.csv"  # path to dataset
-BS <- read.csv(paired_path)
-BSpop <- read.csv(population_path)
-sex_audit <- read.csv(sex_audit_path)
-inferred_ids <- sex_audit$ID[grepl("Inferred opposite role", sex_audit$assignment_source)]
+input_files <- c("paired_corrected.csv", "population_corrected.csv", "inferred_partner_roles.csv",
+  "study_map_points.csv", "study_map_relief.png", "MOCH.png", "BCCH.png")
+missing_files <- input_files[!file.exists(input_files)]
+if (length(missing_files)) {
+  stop("Put these files beside the Rmd: ", paste(missing_files, collapse = ", "),
+    call. = FALSE)
+}
+
+# Keep the original row order for tie breaking and the pairing randomizations.
+BS <- read.csv("paired_corrected.csv")
+BSpop <- read.csv("population_corrected.csv")
+inferred_ids <- read.csv("inferred_partner_roles.csv")$ID
 output_dir <- "reviewer_response_results"
 dir.create(output_dir, showWarnings = FALSE)
 dir.create(file.path(output_dir, "figures"), showWarnings = FALSE)
@@ -59,6 +85,9 @@ slightly_larger <- with(BS, ifelse(Species == "MOCH", Wing_Difference <= thresho
 BS$Wing_Difference_Category <- with(BS, ifelse(Wing_Difference <= 0, NA, ifelse(slightly_larger,
   "Slightly", "Much")))
 BS$Elevation_km <- (BS$Elevation - 2000)/1000
+bird_art <- lapply(setNames(c("MOCH.png", "BCCH.png"), c("MOCH", "BCCH")), function(path) {
+  grid::rasterGrob(png::readPNG(path, native = TRUE), interpolate = TRUE)
+})
 ```
 
 ## Calculate scaled mass index
@@ -225,6 +254,150 @@ write.csv(elevation_results, file.path(output_dir, "elevation_wing_sensitivity.c
 elevation_results
 ```
 
+## Study map and mate wing lengths (Figure 1)
+
+The map uses the 124 attempts with resolved coordinates (54 BCCH and 70 MOCH).
+All 147 paired attempts are retained for the other analyses. The local relief
+image contains the Esri World Shaded Relief tiles used for the manuscript
+map, stitched in their original tile order.
+
+```{r figure_one}
+map_points <- read.csv("study_map_points.csv")
+
+make_year_palette <- function(years, species) {
+  years <- sort(unique(years))
+
+  if (species == "BCCH") {
+    cols <- colorRampPalette(c("#66D9FF", "#009FE3", "#0060A8"))(length(years))
+  }
+
+  if (species == "MOCH") {
+    cols <- colorRampPalette(c("#FF7AC1", "#EC2E90", "#B0005B"))(length(years))
+  }
+
+  names(cols) <- years
+  cols
+}
+
+years <- sort(unique(map_points$Year))
+
+species_year_cols <- c(setNames(make_year_palette(years, "BCCH"), paste("BCCH", years, sep = "_")), setNames(make_year_palette(years,
+  "MOCH"), paste("MOCH", years, sep = "_")))
+
+map_points <- map_points %>%
+  mutate(species_year = paste(Species, Year, sep = "_"), species_year = factor(species_year, levels = names(species_year_cols)),
+    point_fill = species_year_cols[as.character(species_year)])
+
+map_bbox <- c(xmin = min(map_points$longitude, na.rm = TRUE) - 0.025, xmax = max(map_points$longitude,
+  na.rm = TRUE) + 0.025, ymin = min(map_points$latitude, na.rm = TRUE) - 0.015, ymax = max(map_points$latitude,
+  na.rm = TRUE) + 0.015)
+
+tile_to_lonlat_bounds <- function(x, y, zoom) {
+  n <- 2^zoom
+
+  c(xmin = x/n * 360 - 180, xmax = (x + 1)/n * 360 - 180, ymin = atan(sinh(pi * (1 - 2 * (y + 1)/n))) *
+    180/pi, ymax = atan(sinh(pi * (1 - 2 * y/n))) * 180/pi)
+}
+
+west_north <- tile_to_lonlat_bounds(1692, 3098, 13)
+east_south <- tile_to_lonlat_bounds(1702, 3102, 13)
+map_background <- list(
+  image = png::readPNG("study_map_relief.png", native = TRUE),
+  xmin = west_north["xmin"], xmax = east_south["xmax"],
+  ymin = east_south["ymin"], ymax = west_north["ymax"]
+)
+
+# Keep the view inside the available terrain tiles; all points remain visible.
+map_bbox["ymin"] <- max(map_bbox["ymin"], map_background$ymin)
+
+city_labels <- data.frame(place = c("Boulder", "Nederland"), longitude = c(-105.2705, -105.5125), latitude = c(40.015,
+  39.9675))
+
+study_site_map_base <- ggplot(map_points, aes(x = longitude, y = latitude)) + annotation_raster(map_background$image,
+  xmin = map_background$xmin, xmax = map_background$xmax, ymin = map_background$ymin, ymax = map_background$ymax) +
+  geom_label(data = city_labels, aes(x = longitude, y = latitude, label = place), inherit.aes = FALSE,
+    size = 3, linewidth = 0, fill = scales::alpha("white", 0.78), color = "grey20") + geom_point(aes(fill = point_fill,
+  shape = Species), color = "black", stroke = 0.35, size = 3.1, alpha = 1, position = position_jitter(width = 0.00045,
+  height = 0.00035, seed = 2025)) + scale_fill_identity() + scale_shape_manual(values = c(BCCH = 21,
+  MOCH = 24)) + coord_quickmap(xlim = c(map_bbox["xmin"], map_bbox["xmax"]), ylim = c(map_bbox["ymin"],
+  map_bbox["ymax"]), expand = FALSE) +
+  labs(x = "Longitude", y = "Latitude", caption = "Basemap: Esri World Shaded Relief") +
+  theme_classic(base_size = 12) +
+  theme(legend.position = "none", panel.border = element_rect(color = "grey35", fill = NA, linewidth = 0.4),
+    panel.background = element_rect(fill = "white", color = NA))
+
+year_legend_data <- expand_grid(Species = c("MOCH", "BCCH"), step = seq_len(120)) %>%
+  group_by(Species) %>%
+  mutate(Year = seq(min(years), max(years), length.out = n()), fill = ifelse(Species == "BCCH", colorRampPalette(c("#66D9FF",
+    "#009FE3", "#0060A8"))(n()), colorRampPalette(c("#FF7AC1", "#EC2E90", "#B0005B"))(n())), Species = factor(Species,
+    levels = c("MOCH", "BCCH"))) %>%
+  ungroup()
+
+gradient_key <- ggplot(year_legend_data, aes(x = Year, y = Species, fill = fill)) + geom_tile(height = 0.65) +
+  scale_fill_identity() + scale_x_continuous(breaks = range(years), labels = range(years), expand = c(0,
+  0)) + xlab("Year") + ylab("") + theme_classic(base_size = 7) + theme(legend.position = "none", plot.background = element_rect(fill = "white",
+  color = NA), panel.background = element_rect(fill = "white", color = NA), axis.line.y = element_blank(),
+  axis.ticks.y = element_blank(), axis.ticks.x = element_line(linewidth = 0.22), axis.text.y = element_text(size = 7),
+  axis.text.x = element_text(size = 6), axis.title.x = element_text(size = 7, margin = margin(t = 0)),
+  plot.margin = margin(0, 6, 0, 0))
+
+sex_fill_cols <- c(F = "#E1BE6A", M = "#40B0A6")
+boxes <- list()
+scatters <- list()
+for (sp in c("MOCH", "BCCH")) {
+  dd <- BSpop[BSpop$Species == sp, ]
+  dd$Sex <- factor(dd$Sex, levels = c("F", "M"))
+  dots <- dd %>%
+    count(Sex, Wing.Chord, name = "n") %>%
+    mutate(n2 = n/2)
+  pairs <- BS[BS$Species == sp, ]
+  links <- data.frame(
+    attempt = rep(pairs$.row, 2),
+    Sex = factor(rep(c("F", "M"), each = nrow(pairs)), levels = c("F", "M")),
+    Wing.Chord = c(pairs$Female.Wing.Chord, pairs$Male.Wing.Chord)
+  )
+  lo <- if (sp == "MOCH")
+    60 else 58
+  boxes[[sp]] <- ggplot(dd, aes(Sex, Wing.Chord)) + geom_boxplot(aes(fill = Sex), alpha = 1, outlier.shape = NA,
+    width = 0.5, linewidth = 0.35) + geom_line(data = links, aes(group = attempt), alpha = 0.1, linewidth = 0.35) +
+    geom_point(data = dots, aes(size = n2), alpha = 1, color = "grey20") + scale_fill_manual(values = sex_fill_cols) +
+    scale_size_area(max_size = 3.5) + scale_y_continuous(limits = c(lo, 76), breaks = seq(lo, 76,
+    2), expand = expansion(mult = 0)) + theme_cowplot() + theme(legend.position = "none", axis.title = element_text(size = 10),
+    axis.text = element_text(size = 9), plot.margin = margin(6, 8, 6, 6)) + labs(x = "Sex", y = if (sp ==
+    "MOCH")
+    "Wing length (mm)" else "")
+  dd <- BS[BS$Species == sp, ]
+  x <- dd$Female.Wing.Chord
+  y <- dd$Male.Wing.Chord
+  slope <- sign(cor(x, y)) * sd(y)/sd(x)
+  intercept <- mean(y) - slope * mean(x)
+  line <- data.frame(x = seq(min(x), max(x), length.out = 100))
+  line$y <- intercept + slope * line$x
+  scatters[[sp]] <- ggplot(dd, aes(Female.Wing.Chord, Male.Wing.Chord)) + geom_abline(slope = 1, intercept = 0,
+    color = "#E8E8E8", linewidth = 0.5) + geom_point(size = 1.8, alpha = 1, color = "#555555") +
+    geom_line(data = line, aes(x, y), inherit.aes = FALSE, color = "black", linewidth = 0.6) + annotate("text",
+    x = lo + 0.8, y = 74.7, label = sprintf("SMA: y = %.2f + %.2fx; R2 = %.2f", intercept, slope,
+      cor(x, y)^2), hjust = 0, size = 3) + scale_x_continuous(limits = c(lo, 76), breaks = seq(lo,
+    76, 2), expand = expansion(mult = 0)) + scale_y_continuous(limits = c(lo, 76), breaks = seq(lo,
+    76, 2), expand = expansion(mult = 0)) + theme_cowplot() + theme(axis.title = element_text(size = 10),
+    axis.text = element_text(size = 9), plot.margin = margin(6, 8, 6, 6)) + labs(x = "Female wing length (mm)",
+    y = if (sp == "MOCH")
+      "Male wing length (mm)" else "")
+}
+
+f1 <- ggdraw() + draw_plot(study_site_map_base, x = 0.1, y = 0.63, width = 0.705, height = 0.288) + draw_plot(gradient_key,
+  x = 0.818, y = 0.737, width = 0.095, height = 0.08) + draw_plot(boxes$MOCH, x = 0.01, y = 0.293,
+  width = 0.49, height = 0.26) + draw_plot(boxes$BCCH, x = 0.5, y = 0.293, width = 0.49, height = 0.26) +
+  draw_plot(scatters$MOCH, x = 0.01, y = 0.02, width = 0.49, height = 0.26) + draw_plot(scatters$BCCH,
+  x = 0.5, y = 0.02, width = 0.49, height = 0.26) + draw_plot_label(c("A", "B", "C", "D", "E"), x = c(0.05,
+  0.05, 0.52, 0.05, 0.52), y = c(0.97, 0.572, 0.572, 0.299, 0.299), size = 12)
+f1 <- f1 +
+  draw_grob(bird_art$MOCH, x = 0.12, y = 0.552, width = 0.3, height = 0.09) +
+  draw_grob(bird_art$BCCH, x = 0.62, y = 0.552, width = 0.3, height = 0.09)
+ggsave(file.path(output_dir, "figures", "Figure_1.png"), f1, width = 8.5, height = 11,
+  dpi = 600, bg = "white")
+```
+
 ## Observed and random pairings (Table S15)
 
 ```{r random_pairing}
@@ -332,6 +505,11 @@ f2 <- ggdraw() + draw_plot(dens$MOCH, x = 0.075, y = 0.785, width = 0.925, heigh
   x = 0.075, y = 0.325, width = 0.925, height = 0.18) + draw_plot(hb, x = 0.075, y = 0.035,
   width = 0.925, height = 0.24) + draw_plot_label(c("a)", "b)", "c)", "d)"), x = 0.03, y = c(0.9,
   0.65, 0.435, 0.215), hjust = 0, vjust = 1, size = 13, fontface = "plain")
+f2 <- f2 +
+  draw_grob(bird_art$MOCH, x = 0.005, y = 0.915, width = 0.075, height = 0.074) +
+  draw_grob(bird_art$BCCH, x = 0.005, y = 0.69, width = 0.075, height = 0.074) +
+  draw_grob(bird_art$MOCH, x = 0.005, y = 0.445, width = 0.075, height = 0.074) +
+  draw_grob(bird_art$BCCH, x = 0.005, y = 0.21, width = 0.075, height = 0.074)
 ggsave(file.path(output_dir, "figures", "Figure_2.png"), f2, width = 10, height = 6.38, dpi = 600,
   bg = "white")
 ```
@@ -662,7 +840,7 @@ for (i in seq_along(responses)) {
     fill = Species), color = NA, alpha = 0.14) + geom_line(data = preds, aes(y = predicted),
     linewidth = 0.8) + scale_color_manual(values = c(BCCH = "#0072B2", MOCH = "#CC79A7")) +
     scale_fill_manual(values = c(BCCH = "#0072B2", MOCH = "#CC79A7")) + labs(x = "Male-minus-female wing length (mm)",
-    y = ylabs[i]) + theme_classic(base_size = 10) + theme(legend.position = "bottom")
+    y = ylabs[i]) + theme_classic(base_size = 10) + theme(legend.position = "none")
 }
 predictions <- bind_rows(prediction_rows)
 write.csv(predictions, file.path(output_dir, "pooled_quadratic_predictions.csv"), row.names = FALSE)
@@ -670,9 +848,12 @@ write.csv(bind_rows(endpoints), file.path(output_dir, "prediction_endpoints.csv"
 key_data <- data.frame(Species = c("BCCH", "MOCH"), y = c(0.64, 0.36))
 key <- ggplot(key_data, aes(y = y)) + geom_segment(aes(x = 0.1, xend = 0.37, yend = y, color = Species),
   linewidth = 1.6) + geom_point(aes(x = 0.235, fill = Species), shape = 21, color = "black",
-  size = 4.3, stroke = 0.35) + geom_text(aes(x = 0.45, label = Species), hjust = 0, size = 6) +
+  size = 4.3, stroke = 0.35) + geom_text(aes(x = 0.42, label = Species), hjust = 0, size = 6) +
   scale_color_manual(values = species_colors) + scale_fill_manual(values = species_colors) +
   coord_cartesian(xlim = c(0, 1), ylim = c(0, 1), expand = FALSE) + theme_void() + theme(legend.position = "none")
+key <- ggdraw(key) +
+  draw_grob(bird_art$BCCH, x = 0.65, y = 0.52, width = 0.32, height = 0.25) +
+  draw_grob(bird_art$MOCH, x = 0.65, y = 0.24, width = 0.32, height = 0.25)
 figure <- wrap_plots(c(plots, list(wrap_elements(full = key, ignore_tag = TRUE))), ncol = 2) +
   plot_annotation(tag_levels = "A")
 ggsave(file.path(output_dir, "figures/Figure_3_pooled_quadratic.png"), figure, width = 9, height = 11,
@@ -685,21 +866,31 @@ bind_rows(endpoints)
 ```{r category_plot}
 catdata <- BS[BS$Wing_Difference > 0, ]
 catdata$category <- factor(catdata$Wing_Difference_Category, levels = c("Much", "Slightly"))
-catplots <- lapply(seq_along(responses), function(i) ggplot(catdata, aes(category, .data[[responses[i]]],
-  fill = Species)) + geom_boxplot(outlier.shape = NA, position = position_dodge(0.8), width = 0.65) +
-  geom_point(aes(color = Species), position = position_jitterdodge(jitter.width = 0.1, dodge.width = 0.8,
-    seed = 2026), size = 1, alpha = 0.5) + scale_fill_manual(values = c(BCCH = "#0072B2",
-  MOCH = "#CC79A7")) + scale_color_manual(values = c(BCCH = "#0072B2", MOCH = "#CC79A7")) +
-  labs(x = "Male-larger category", y = ylabs[i]) + theme_classic(base_size = 10))
-cf <- (wrap_plots(catplots, ncol = 2, guides = "collect") + plot_annotation(tag_levels = "A")) &
-  theme(legend.position = "bottom")
-ggsave(file.path(output_dir, "figures/Figure_S1_categories_descriptive.png"), cf, width = 9,
-  height = 11, dpi = 600, bg = "white")
+catplots <- lapply(seq_along(responses), function(i) {
+  y <- responses[i]
+  d <- catdata[is.finite(catdata[[y]]), ]
+  ggplot(d, aes(Species, .data[[y]], fill = Species)) +
+    geom_boxplot(outlier.shape = NA, width = 0.65, alpha = 0.75) +
+    geom_point(aes(color = Species), position = position_jitter(width = 0.14, height = 0,
+      seed = 2026), size = 1, alpha = 0.5) +
+    facet_wrap(~category) +
+    scale_fill_manual(values = species_colors) +
+    scale_color_manual(values = species_colors) +
+    labs(x = NULL, y = ylabs[i]) +
+    theme_minimal(base_size = 10) +
+    theme(legend.position = "none", strip.text = element_text(face = "bold"),
+      panel.grid.minor = element_blank())
+})
+cf <- wrap_plots(catplots, ncol = 3)
+ggsave(file.path(output_dir, "figures", "Figure_S1_categories_descriptive.png"), cf,
+  width = 10, height = 8, dpi = 600, bg = "white")
 ```
 
 ## Model diagnostics and collinearity (Table S13)
 
 ```{r diagnostics}
+# Run these checks after the seeded pairing randomizations. DHARMa uses the
+# current RNG state for the outlier bootstrap.
 diag <- list()
 pdf(file.path(output_dir, "primary_model_residual_plots.pdf"), width = 8, height = 7)
 for (i in seq_along(responses)) {
@@ -744,6 +935,35 @@ for (y in names(primary)) {
 }
 write.csv(bind_rows(vifs), file.path(output_dir, "full_design_VIF.csv"), row.names = FALSE)
 write.csv(bind_rows(gvifs), file.path(output_dir, "term_GVIF.csv"), row.names = FALSE)
-writeLines(capture.output(sessionInfo()), file.path(output_dir, "session_info.txt"))
 bind_rows(diag)
+```
+
+## Diagnostics for wing length models
+
+```{r wing_model_diagnostics}
+set.seed(2026)
+wing_diagnostics <- list()
+pdf(file.path(output_dir, "wing_length_model_residual_plots.pdf"), width = 8, height = 7)
+for (model_name in names(mods)) {
+  fit <- mods[[model_name]]
+  residual <- residuals(fit)
+  par(mfrow = c(1, 2))
+  plot(fitted(fit), residual, xlab = "Fitted value", ylab = "Residual", main = model_name)
+  abline(h = 0, lty = 2)
+  qqnorm(residual)
+  qqline(residual)
+  par(mfrow = c(1, 1))
+  sim <- simulateResiduals(fit, n = 2000, seed = 2026)
+  plot(sim)
+  wing_diagnostics[[model_name]] <- data.frame(
+    model = model_name, n = nobs(fit),
+    uniformity_p = testUniformity(sim, plot = FALSE)$p.value,
+    dispersion_p = testDispersion(sim, plot = FALSE)$p.value,
+    outlier_p = testOutliers(sim, plot = FALSE, type = "bootstrap")$p.value
+  )
+}
+dev.off()
+write.csv(bind_rows(wing_diagnostics), file.path(output_dir, "wing_length_model_diagnostics.csv"),
+  row.names = FALSE)
+writeLines(capture.output(sessionInfo()), file.path(output_dir, "session_info.txt"))
 ```
